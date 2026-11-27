@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use icicle_jit::JIT;
 use icicle_vm::cpu::mem::perm;
 
 use crate::tester::Tester;
@@ -82,7 +83,7 @@ fn run() -> anyhow::Result<()> {
             .map_err(|e| anyhow::format_err!("Failed to build {triple_str}: {e}"))?;
 
         if config.dump_il {
-            vm.jit.il_dump = Some(String::new());
+            vm.jit.set_il_dump(Some(String::new()));
         }
         vm.cpu.mem.detect_self_modifying_code = false;
 
@@ -93,7 +94,7 @@ fn run() -> anyhow::Result<()> {
             Err(e) => Err(anyhow::format_err!("Internal emulator panic: {:?}", e)),
         };
 
-        if let Some(il_dump) = &vm.jit.il_dump {
+        if let Some(il_dump) = vm.jit.il_dump() {
             std::fs::write("translated.clif", il_dump).unwrap();
         }
 

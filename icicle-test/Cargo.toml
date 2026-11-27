@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 icicle-vm = { path = "../icicle-vm" }
+icicle-jit = { path = "../icicle-jit" }
 anyhow = { workspace = true }
 pcode = { workspace = true }
 sleigh-runtime = { workspace = true }

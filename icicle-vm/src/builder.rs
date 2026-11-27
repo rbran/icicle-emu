@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use icicle_cpu::{Arch, Config, Cpu, cpu::CallCov, exec::helpers, lifter};
-use sleigh_compile::ldef::SleighLanguage;
+use icicle_jit::JIT;
+use sleigh_compile::{FileReader, InputReader, ldef::SleighLanguage};
 
 use crate::Vm;
+use crate::time::{HostClock, StdClock};
 
 #[derive(Debug)]
 pub enum BuildError {
@@ -43,7 +45,25 @@ pub fn build(config: &Config) -> Result<Vm, BuildError> {
 }
 
 pub fn build_with_path(config: &Config, processors: &Path) -> Result<Vm, BuildError> {
-    let mut lang = sleigh_init_with_path(&config.triple, processors)?;
+    build_with_path_custom(config, processors, FileReader, StdClock)
+}
+
+pub fn build_with_path_custom<F: InputReader, C: HostClock, J: JIT>(
+    config: &Config,
+    processors: &Path,
+    fs: F,
+    clock: C,
+) -> Result<Vm<C, J>, BuildError> {
+    let arch = build_arch(config, processors, fs)?;
+    build_vm(config, arch, clock)
+}
+
+pub fn build_arch<F: InputReader>(
+    config: &Config,
+    processors: &Path,
+    fs: F,
+) -> Result<Arch, BuildError> {
+    let mut lang = sleigh_init_with_path(&config.triple, processors, fs)?;
 
     let reg_next_pc = lang
         .sleigh
@@ -82,7 +102,7 @@ pub fn build_with_path(config: &Config, processors: &Path) -> Result<Vm, BuildEr
         .map(|name| Ok(get_reg(name)?.id))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let arch = Arch {
+    Ok(Arch {
         triple: config.triple.clone(),
         reg_pc: lang.pc,
         reg_next_pc,
@@ -98,12 +118,14 @@ pub fn build_with_path(config: &Config, processors: &Path) -> Result<Vm, BuildEr
         },
         on_boot: get_boot_action(config.triple.architecture),
         sleigh: lang.sleigh,
-    };
-
-    build_vm(config, arch)
+    })
 }
 
-fn build_vm(config: &Config, arch: Arch) -> Result<Vm, BuildError> {
+pub fn build_vm<C: HostClock, J: JIT>(
+    config: &Config,
+    arch: Arch,
+    clock: C,
+) -> Result<Vm<C, J>, BuildError> {
     let mut cpu = Cpu::new_boxed(arch);
     cpu.enable_shadow_stack = config.enable_shadow_stack;
     cpu.mem.track_uninitialized = config.track_uninitialized;
@@ -119,14 +141,18 @@ fn build_vm(config: &Config, arch: Arch) -> Result<Vm, BuildError> {
         lifter.mark_as_temporary(*var);
     }
 
-    let mut vm = Vm::new(cpu, lifter);
+    let jit = J::new(&cpu);
+    let mut vm = Vm::new_custom(cpu, lifter, clock, jit);
     vm.enable_jit = config.enable_jit;
     register_helpers_for(&mut vm, config.triple.architecture);
 
     Ok(vm)
 }
 
-pub fn register_helpers(vm: &mut Vm, helpers: &[(&str, helpers::PcodeOpHelper)]) {
+pub fn register_helpers<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
+    helpers: &[(&str, helpers::PcodeOpHelper)],
+) {
     for &(name, func) in helpers {
         let id = match vm.cpu.arch.sleigh.get_userop(name) {
             Some(id) => id,
@@ -136,14 +162,17 @@ pub fn register_helpers(vm: &mut Vm, helpers: &[(&str, helpers::PcodeOpHelper)])
     }
 }
 
-fn patch_instruction_pointer_access(vm: &mut Vm, use_next_pc: bool) {
+fn patch_instruction_pointer_access<C: HostClock, J: JIT>(vm: &mut Vm<C, J>, use_next_pc: bool) {
     let pc = vm.cpu.arch.reg_pc;
     let tmp_pc = vm.cpu.arch.sleigh.add_custom_reg("tmp_pc", pc.size).unwrap();
     vm.lifter.mark_as_temporary(tmp_pc.id);
     vm.lifter.patchers.push(icicle_cpu::lifter::read_pc_patcher(pc, tmp_pc, use_next_pc));
 }
 
-fn register_helpers_for(vm: &mut Vm, arch: target_lexicon::Architecture) {
+fn register_helpers_for<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
+    arch: target_lexicon::Architecture,
+) {
     use target_lexicon::Architecture;
 
     lifter::get_injectors(&mut vm.cpu, &mut vm.lifter.op_injectors);
@@ -216,12 +245,20 @@ fn get_boot_action(arch: target_lexicon::Architecture) -> fn(&mut Cpu, u64) {
 }
 
 pub fn sleigh_init(target: &target_lexicon::Triple) -> Result<SleighLanguage, BuildError> {
-    sleigh_init_with_path(target, &get_default_processors_path())
+    sleigh_init_with_path(target, &get_default_processors_path(), FileReader)
 }
 
-pub fn sleigh_init_with_path(
+pub fn sleigh_init_custom<F: InputReader>(
+    target: &target_lexicon::Triple,
+    fs: F,
+) -> Result<SleighLanguage, BuildError> {
+    sleigh_init_with_path::<F>(target, &get_default_processors_path(), fs)
+}
+
+pub fn sleigh_init_with_path<F: InputReader>(
     target: &target_lexicon::Triple,
     processors: &Path,
+    mut fs: F,
 ) -> Result<SleighLanguage, BuildError> {
     use target_lexicon::{
         Aarch64Architecture, Architecture, ArmArchitecture, Mips32Architecture,
@@ -342,7 +379,7 @@ pub fn sleigh_init_with_path(
     };
 
     let ldef_path = processors.join(ldef);
-    if !ldef_path.exists() {
+    if !fs.exists(&ldef_path) {
         return Err(BuildError::SpecNotFound(ldef_path));
     }
 
@@ -352,7 +389,7 @@ pub fn sleigh_init_with_path(
     }
 
     // @todo: use compiler specific variants for cspec when available.
-    builder.build().map_err(|e| BuildError::SpecCompileError(e.to_string()))
+    builder.build_custom(fs).map_err(|e| BuildError::SpecCompileError(e.to_string()))
 }
 
 fn get_default_processors_path() -> std::path::PathBuf {

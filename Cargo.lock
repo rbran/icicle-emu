@@ -630,6 +630,7 @@ name = "icicle-test"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "icicle-jit",
  "icicle-vm",
  "pcode",
  "sleigh-runtime",

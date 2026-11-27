@@ -2,11 +2,12 @@
 
 use std::{
     fs::File,
-    io::BufReader,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
 };
 
 use serde_derive::Deserialize;
+use sleigh_parse::{FileReader, InputReader};
 use sleigh_runtime::SleighData;
 
 #[derive(Debug)]
@@ -79,11 +80,21 @@ pub fn build(
     cspec_id: Option<&str>,
     verbose: bool,
 ) -> Result<SleighLanguage, Error> {
+    build_custom(FileReader, ldef_path, lang_id, cspec_id, verbose)
+}
+
+pub fn build_custom<F: InputReader>(
+    fs: F,
+    ldef_path: &Path,
+    lang_id: &str,
+    cspec_id: Option<&str>,
+    verbose: bool,
+) -> Result<SleighLanguage, Error> {
     let mut builder = SleighLanguageBuilder::new(ldef_path, lang_id).set_verbose(verbose);
     if let Some(cspec_id) = cspec_id {
         builder = builder.set_cspec_id(cspec_id)
     }
-    builder.build()
+    builder.build_custom(fs)
 }
 
 pub struct SleighLanguageBuilder {
@@ -126,21 +137,27 @@ impl SleighLanguageBuilder {
     }
 
     pub fn build(self) -> Result<SleighLanguage, Error> {
-        build_inner(self)
+        build_inner(FileReader, self)
+    }
+
+    pub fn build_custom<F: InputReader>(self, fs: F) -> Result<SleighLanguage, Error> {
+        build_inner::<F>(fs, self)
     }
 }
 
-fn build_inner(
+fn build_inner<F: InputReader>(
+    mut fs: F,
     SleighLanguageBuilder { ldef_path, lang_id, cspec_id, verbose, defines }: SleighLanguageBuilder,
 ) -> Result<SleighLanguage, Error> {
-    let ldef = LanguageDef::from_xml(&ldef_path)?;
+    let reader = fs.buf_reader(&ldef_path).map_err(|err| Error::Io(ldef_path.clone(), err))?;
+    let ldef = LanguageDef::from_xml_with_reader(reader, &ldef_path)?;
     let language =
         ldef.find_match(&lang_id).ok_or_else(|| Error::LanguageNotFound(lang_id.clone()))?;
 
     let pspec_path = language.pspec_path(&ldef_path).ok_or(Error::InvalidPath)?;
-    let pspec: PSpec = serde_xml_rs::from_reader(BufReader::new(
-        File::open(&pspec_path).map_err(|err| Error::Io(pspec_path.clone(), err))?,
-    ))
+    let pspec: PSpec = serde_xml_rs::from_reader(
+        fs.buf_reader(&pspec_path).map_err(|err| Error::Io(pspec_path.clone(), err))?,
+    )
     .map_err(|err| Error::ParseError(pspec_path, err.to_string()))?;
 
     let slaspec_path = language.slaspec_path(&ldef_path).ok_or(Error::InvalidPath)?;
@@ -149,7 +166,7 @@ fn build_inner(
     let initial_file =
         slaspec_path.file_name().and_then(|x| x.to_str()).ok_or(Error::InvalidPath)?;
 
-    let input_source = sleigh_parse::FileLoader::new(root.to_owned());
+    let input_source = sleigh_parse::FileLoader::new_with_file_reader(fs.clone(), root.to_owned());
 
     let mut parser = sleigh_parse::Parser::new(input_source, &defines);
     if let Err(err) = parser.include_file(initial_file) {
@@ -185,9 +202,9 @@ fn build_inner(
 
         // If we have a compiler spec, we can obtain additional information about the target
         // specification.
-        let cspec: CSpec = serde_xml_rs::from_reader(BufReader::new(
-            File::open(&path).map_err(|err| Error::Io(path.clone(), err))?,
-        ))
+        let cspec: CSpec = serde_xml_rs::from_reader(
+            fs.buf_reader(&path).map_err(|err| Error::Io(path.clone(), err))?,
+        )
         .map_err(|err| Error::ParseError(path, err.to_string()))?;
         sp = get_reg(&cspec.stackpointer.register)?;
 
@@ -417,10 +434,13 @@ pub struct LanguageDef {
 
 impl LanguageDef {
     pub fn from_xml(path: &Path) -> Result<Self, Error> {
-        serde_xml_rs::from_reader(BufReader::new(
-            File::open(path).map_err(|err| Error::Io(path.into(), err))?,
-        ))
-        .map_err(|err| Error::ParseError(path.into(), err.to_string()))
+        let reader = BufReader::new(File::open(path).map_err(|err| Error::Io(path.into(), err))?);
+        Self::from_xml_with_reader(reader, path)
+    }
+
+    pub fn from_xml_with_reader<I: BufRead>(reader: I, path: &Path) -> Result<Self, Error> {
+        serde_xml_rs::from_reader(reader)
+            .map_err(|err| Error::ParseError(path.into(), err.to_string()))
     }
 
     // Find the language definition that best matches `id`. Prefer exact matches first, then matches

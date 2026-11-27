@@ -219,11 +219,13 @@ pub type LocalIndex = u32;
 pub type SubtableIndex = u32;
 
 /// Represents a group of constructors that are disambiguated by constraint expression.
+#[derive(Clone)]
 pub struct Table {
     /// The index of the initial matcher to use.
     pub matcher: MatcherIndex,
 }
 
+#[derive(Clone)]
 pub struct Constructor {
     /// The ID of the table that this constructor belongs to.
     pub table: TableId,
@@ -377,7 +379,7 @@ impl NamedRegister {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RegisterAlias {
     /// The offset (in bytes) from the start of the full-register.
     pub offset: u16,
@@ -387,6 +389,7 @@ pub struct RegisterAlias {
     pub name: StrIndex,
 }
 
+#[derive(Clone)]
 pub struct RegisterInfo {
     /// The name of the full-register used as a fallback if there is no exact match.
     pub name: StrIndex,
@@ -408,6 +411,7 @@ pub enum DisplaySegment {
     Subtable(LocalIndex),
 }
 
+#[derive(Clone)]
 pub enum AttachmentIndex {
     Register((u32, u32), ValueSize),
     Name((u32, u32)),
@@ -426,11 +430,12 @@ pub enum AttachmentRef<'a> {
     Register(&'a [Option<RegisterAttachment>], ValueSize),
 }
 
+#[derive(Clone)]
 pub struct ConstructorDebugInfo {
     pub line: String,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DebugInfo {
     pub subtable_names: Vec<StrIndex>,
     pub constructors: Vec<ConstructorDebugInfo>,
@@ -445,7 +450,7 @@ impl DebugInfo {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SleighData {
     pub strings: String,
 

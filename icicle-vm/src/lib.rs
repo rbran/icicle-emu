@@ -5,6 +5,7 @@ pub mod env;
 pub mod hw;
 pub mod injector;
 pub mod msp430;
+pub mod time;
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,10 @@ pub use icicle_cpu::VmExit;
 pub use icicle_linux as linux;
 
 pub use crate::{
-    builder::{BuildError, build, build_with_path, sleigh_init, x86},
+    builder::{
+        BuildError, build, build_arch, build_vm, build_with_path, build_with_path_custom,
+        sleigh_init, sleigh_init_custom, x86,
+    },
     injector::{CodeInjector, InjectorRef},
 };
 pub use icicle_cpu::BlockTable;
@@ -31,11 +35,17 @@ use icicle_cpu::{
 };
 use pcode::PcodeDisplay;
 
-use crate::{cpu::EnvironmentAny, injector::CodeInjectorAny};
+use crate::{
+    cpu::EnvironmentAny,
+    injector::CodeInjectorAny,
+    time::{HostClock, HostTime, StdClock},
+};
+
+use icicle_jit::{DefaultJIT, JIT, custom_backend::JitCode};
 
 const TRACE_EXEC: bool = false;
 
-pub struct Vm {
+pub struct Vm<C: HostClock = StdClock, J: JIT = DefaultJIT> {
     pub cpu: Box<Cpu>,
     pub env: Box<dyn EnvironmentAny>,
     pub lifter: lifter::BlockLifter,
@@ -43,7 +53,7 @@ pub struct Vm {
     pub next_timer: u64,
     pub interrupt_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub code: BlockTable,
-    pub jit: icicle_jit::JIT,
+    pub jit: J,
     pub enable_jit: bool,
     pub enable_recompilation: bool,
     prev_isa_mode: u8,
@@ -54,25 +64,34 @@ pub struct Vm {
     injectors: Vec<Box<dyn CodeInjectorAny>>,
 
     /// The last time the JIT was recompiled.
-    last_recompile: std::time::Instant,
+    last_recompile: C::HostTime,
 
     /// The offset to recompile from for block chaining.
     recompile_offset: usize,
 
     /// Snapshots at different icounts for reverse execution.
     snapshots: BTreeMap<u64, Rc<Snapshot>>,
+
+    /// time keeper
+    clock: C,
 }
 
-impl Drop for Vm {
+impl<C: HostClock, J: JIT> Drop for Vm<C, J> {
     fn drop(&mut self) {
         // Safety: After the Vm instance is destroyed there is no way to access the JIT code.
         unsafe { self.jit.reset() }
     }
 }
 
-impl Vm {
+impl<J: JIT> Vm<StdClock, J> {
     pub fn new(cpu: Box<Cpu>, lifter: lifter::BlockLifter) -> Self {
-        let jit = icicle_jit::JIT::new(&cpu);
+        let jit = J::new(&cpu);
+        Self::new_custom(cpu, lifter, StdClock, jit)
+    }
+}
+
+impl<CT: HostClock, J: JIT> Vm<CT, J> {
+    pub fn new_custom(cpu: Box<Cpu>, lifter: lifter::BlockLifter, clock: CT, jit: J) -> Self {
         Self {
             cpu,
             env: Box::new(()),
@@ -88,9 +107,10 @@ impl Vm {
             prev_isa_mode: u8::MAX,
 
             compiled_blocks: 0,
-            last_recompile: std::time::Instant::now(),
+            last_recompile: clock.now(),
             recompile_offset: 0,
             snapshots: BTreeMap::new(),
+            clock,
         }
     }
 
@@ -505,9 +525,9 @@ impl Vm {
             print_jit_enter(self, next_addr);
         }
         while self.cpu.exception.code == ExceptionCode::None as u32 {
-            let jit_func = match self.jit.lookup_fast(next_addr) {
+            let mut jit_func = match self.jit.lookup_fast(next_addr) {
                 Some(func) => {
-                    self.jit.jit_hit += 1;
+                    self.jit.add_jit_hit(1);
                     func
                 }
                 None => self.get_or_compile_jit_block(next_addr),
@@ -515,7 +535,7 @@ impl Vm {
 
             // Safety: the JIT must generate code that is safe to execute.
             unsafe {
-                next_addr = jit_func(self.cpu.as_mut(), next_addr);
+                next_addr = jit_func.execute(self.cpu.as_mut(), next_addr);
             }
         }
 
@@ -655,12 +675,12 @@ impl Vm {
 
     #[inline(never)]
     #[cold]
-    fn get_or_compile_jit_block(&mut self, addr: u64) -> icicle_jit::JitFunction {
+    fn get_or_compile_jit_block(&mut self, addr: u64) -> J::Code {
         // Try to find the block corresponding to the target address.
         let key = self.get_block_key(addr);
         let group = match self.code.map.get(&key) {
             Some(group) => group,
-            None => return icicle_jit::runtime::address_not_translated,
+            None => return self.jit.address_not_translated(),
         };
 
         if self.prev_isa_mode != key.isa_mode as u8 {
@@ -671,18 +691,18 @@ impl Vm {
         }
 
         self.cpu.block_id = group.blocks.0 as u64;
-        self.jit.jit_miss += 1;
+        self.jit.add_jit_miss(1);
 
         // Check if there is a breakpoint set on any of the blocks in the group.
         for block in &self.code.blocks[group.range()] {
             if block.breakpoints > 0 {
-                return icicle_jit::runtime::switch_to_interpreter;
+                return self.jit.switch_to_interpreter();
             }
         }
 
         // See if we already have compile the block, but it was inactive.
-        if let Some(&fn_ptr) = self.jit.entry_points.get(&addr) {
-            self.jit.add_fast_lookup(addr, fn_ptr);
+        if let Some(fn_ptr) = self.jit.get_entry_point(addr) {
+            self.jit.add_fast_lookup(addr, fn_ptr.clone());
             return fn_ptr;
         }
 
@@ -693,17 +713,18 @@ impl Vm {
         let target = icicle_jit::CompilationTarget::new(&self.code.blocks, &blocks);
         if let Err(e) = self.jit.compile(&target) {
             tracing::error!("JIT compilation failed: {:?}", e);
-            return icicle_jit::runtime::jit_compilation_error;
+            return self.jit.jit_compilation_error();
         }
 
-        let fn_ptr = self.jit.entry_points[&addr];
-        self.jit.add_fast_lookup(addr, fn_ptr);
+        let fn_ptr = self.jit.get_entry_point(addr).unwrap();
+        self.jit.add_fast_lookup(addr, fn_ptr.clone());
 
         fn_ptr
     }
 
     pub fn should_recompile(&self) -> bool {
-        self.compiled_blocks > 10 && self.last_recompile.elapsed().as_secs() > 60
+        self.compiled_blocks > 10
+            && self.clock.now().duration_since(self.last_recompile.clone()).as_secs() > 60
     }
 
     /// Attempt to recompile all code in the code-cache, potentially improving performance by
@@ -711,7 +732,7 @@ impl Vm {
     #[inline(never)]
     #[cold]
     pub fn recompile(&mut self) {
-        let start = std::time::Instant::now();
+        let start = self.clock.now();
 
         if self.jit.should_purge() {
             // Safety: The only way functions from the JIT can be executed is through the Vm struct
@@ -785,16 +806,17 @@ impl Vm {
             }
         }
 
+        let now = self.clock.now();
         tracing::info!(
             "Recompiled {} blocks in {:?} ({} entrypoints now dead)",
             self.code.blocks.len() - self.recompile_offset,
-            start.elapsed(),
-            self.jit.dead,
+            now.duration_since(start),
+            self.jit.dead(),
         );
 
         self.compiled_blocks = 0;
         self.recompile_offset = self.code.blocks.len();
-        self.last_recompile = std::time::Instant::now();
+        self.last_recompile = now;
     }
 }
 
@@ -828,7 +850,7 @@ fn adjust_cpu_fuel_for_block_reentry(cpu: &mut Cpu, block: &lifter::Block, offse
 }
 
 #[inline(never)]
-fn print_interpreter_enter(vm: &mut Vm, block_id: u64, offset: u64) {
+fn print_interpreter_enter<C: HostClock, J: JIT>(vm: &mut Vm<C, J>, block_id: u64, offset: u64) {
     let pcode = &vm.code.blocks[block_id as usize].pcode;
     let addr = pcode.address_of(offset as usize).unwrap_or(0);
     eprintln!(
@@ -837,7 +859,7 @@ fn print_interpreter_enter(vm: &mut Vm, block_id: u64, offset: u64) {
     );
 }
 
-fn print_interpreter_exit(vm: &mut Vm) {
+fn print_interpreter_exit<C: HostClock, J: JIT>(vm: &mut Vm<C, J>) {
     eprintln!(
         "interpreter_exit: (code={:?}, value={:x}), block={}, offset={}, fuel={}, icount={}",
         ExceptionCode::from_u32(vm.cpu.exception.code),
@@ -850,7 +872,7 @@ fn print_interpreter_exit(vm: &mut Vm) {
 }
 
 #[inline(never)]
-fn print_jit_enter(vm: &mut Vm, next_addr: u64) {
+fn print_jit_enter<C: HostClock, J: JIT>(vm: &mut Vm<C, J>, next_addr: u64) {
     eprintln!(
         "jit_enter: next_addr={next_addr:#x}, fuel={}, icount={}",
         vm.cpu.fuel.remaining,
@@ -859,7 +881,7 @@ fn print_jit_enter(vm: &mut Vm, next_addr: u64) {
 }
 
 #[inline(never)]
-fn print_jit_exit(vm: &mut Vm, next_addr: u64) {
+fn print_jit_exit<C: HostClock, J: JIT>(vm: &mut Vm<C, J>, next_addr: u64) {
     eprintln!(
         "jit_exit: (code={:?}, value={:x}), block={}, offset={}, next_addr={next_addr:#x}, fuel={}, icount={}",
         ExceptionCode::from_u32(vm.cpu.exception.code),
@@ -872,7 +894,7 @@ fn print_jit_exit(vm: &mut Vm, next_addr: u64) {
 }
 
 // Helper functions
-impl Vm {
+impl<C: HostClock, J: JIT> Vm<C, J> {
     pub fn step(&mut self, steps: u64) -> VmExit {
         let old_limit = self.icount_limit;
 

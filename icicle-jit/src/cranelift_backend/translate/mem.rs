@@ -12,7 +12,9 @@ use icicle_cpu::mem::{
 };
 use memoffset::offset_of;
 
-use crate::translate::{TRUSTED_FIELD_MEM_FLAGS, Translator, is_jit_supported_size, sized_int};
+use crate::cranelift_backend::translate::{
+    TRUSTED_FIELD_MEM_FLAGS, Translator, is_jit_supported_size, sized_int,
+};
 
 #[derive(Clone, Copy)]
 enum AccessKind {

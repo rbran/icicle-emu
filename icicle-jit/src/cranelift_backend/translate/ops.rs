@@ -5,7 +5,9 @@ use cranelift::prelude::*;
 use icicle_cpu::{Cpu, ExceptionCode, HookData, cpu::JitContext};
 use memoffset::offset_of;
 
-use crate::translate::{Translator, VmPtr, is_jit_supported_size, sized_float, sized_int};
+use crate::cranelift_backend::translate::{
+    Translator, VmPtr, is_jit_supported_size, sized_float, sized_int,
+};
 
 pub enum Overflow {
     True,
@@ -644,9 +646,14 @@ mod test {
 
     use icicle_cpu::{Arch, Cpu, ValueSource};
 
-    fn compile_instruction(jit: &mut crate::JIT, inst: pcode::Instruction) -> crate::JitFunction {
+    use crate::{JIT, cranelift_backend::JitFunction};
+
+    fn compile_instruction(
+        jit: &mut crate::cranelift_backend::JIT,
+        inst: pcode::Instruction,
+    ) -> JitFunction {
         jit.il_dump = Some(String::new());
-        jit.compile(&crate::CompilationTarget {
+        jit.compile(&crate::cranelift_backend::CompilationTarget {
             blocks: &[icicle_cpu::lifter::Block {
                 pcode: {
                     let mut block = pcode::Block::new();
@@ -672,12 +679,12 @@ mod test {
 
     struct Checker<T> {
         cpu: RefCell<Box<Cpu>>,
-        jit: crate::JIT,
+        jit: crate::cranelift_backend::JIT,
         inst: pcode::Instruction,
         a: pcode::VarNode,
         b: pcode::VarNode,
         out: pcode::VarNode,
-        jit_fn: crate::JitFunction,
+        jit_fn: JitFunction,
         marker: std::marker::PhantomData<T>,
     }
 
@@ -690,7 +697,7 @@ mod test {
     impl Checker<UnaryOp> {
         fn new(op: pcode::Op, out_size: u8) -> Self {
             let cpu = Cpu::new_boxed(Arch::none());
-            let mut jit = crate::JIT::new(&cpu);
+            let mut jit = crate::cranelift_backend::JIT::new(&cpu);
 
             let a = cpu.arch.sleigh.get_varnode("a").unwrap().slice(0, 4);
             let out = cpu.arch.sleigh.get_varnode("c").unwrap().slice(0, out_size);
@@ -714,7 +721,7 @@ mod test {
     impl Checker<BinaryOp> {
         fn new(op: pcode::Op, out_size: u8) -> Self {
             let cpu = Cpu::new_boxed(Arch::none());
-            let mut jit = crate::JIT::new(&cpu);
+            let mut jit = crate::cranelift_backend::JIT::new(&cpu);
 
             let a = cpu.arch.sleigh.get_varnode("a").unwrap().slice(0, 4);
             let b = cpu.arch.sleigh.get_varnode("b").unwrap().slice(0, 4);

@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use icicle_cpu::{debug_info::SourceLocation, utils::get_u64};
+use icicle_jit::JIT;
 use pcode::PcodeDisplay;
 
-use crate::{ValueSource, Vm, lifter::BlockGroup};
+use crate::{ValueSource, Vm, lifter::BlockGroup, time::HostClock};
 
-pub fn dump_disasm(vm: &Vm) -> Result<String, std::fmt::Error> {
+pub fn dump_disasm<C: HostClock, J: JIT>(vm: &Vm<C, J>) -> Result<String, std::fmt::Error> {
     let sorted_groups = {
         let mut groups: Vec<_> = vm.code.map.values().copied().collect();
         groups.sort_by_key(|x| x.start);
@@ -21,8 +22,8 @@ pub fn dump_disasm(vm: &Vm) -> Result<String, std::fmt::Error> {
     Ok(out)
 }
 
-pub fn dump_group_disasm(
-    vm: &Vm,
+pub fn dump_group_disasm<C: HostClock, J: JIT>(
+    vm: &Vm<C, J>,
     group: BlockGroup,
     out: &mut String,
     print_block_id: bool,
@@ -47,11 +48,14 @@ pub fn dump_group_disasm(
     Ok(())
 }
 
-pub fn debug_block_group(vm: &Vm, group: &BlockGroup) -> Result<String, std::fmt::Error> {
+pub fn debug_block_group<C: HostClock, J: JIT>(
+    vm: &Vm<C, J>,
+    group: &BlockGroup,
+) -> Result<String, std::fmt::Error> {
     group.to_string(&vm.code.blocks, &vm.cpu.arch.sleigh, true)
 }
 
-pub fn dump_semantics(vm: &Vm) -> Result<String, std::fmt::Error> {
+pub fn dump_semantics<C: HostClock, J: JIT>(vm: &Vm<C, J>) -> Result<String, std::fmt::Error> {
     let sorted_groups = {
         let mut groups: Vec<_> = vm.code.map.values().copied().collect();
         groups.sort_by_key(|x| x.blocks);
@@ -72,7 +76,10 @@ pub fn dump_semantics(vm: &Vm) -> Result<String, std::fmt::Error> {
     Ok(out)
 }
 
-pub fn debug_addr(vm: &mut Vm, addr: u64) -> Result<String, std::fmt::Error> {
+pub fn debug_addr<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
+    addr: u64,
+) -> Result<String, std::fmt::Error> {
     let key = vm.get_block_key(addr);
     match vm.code.map.get(&key) {
         Some(group) => debug_block_group(vm, group),
@@ -80,7 +87,7 @@ pub fn debug_addr(vm: &mut Vm, addr: u64) -> Result<String, std::fmt::Error> {
     }
 }
 
-pub fn current_disasm(vm: &Vm) -> String {
+pub fn current_disasm<C: HostClock, J: JIT>(vm: &Vm<C, J>) -> String {
     use std::fmt::Write;
 
     let (block_id, block_offset) = match vm.get_current_block() {
@@ -118,11 +125,11 @@ pub fn current_disasm(vm: &Vm) -> String {
     out
 }
 
-pub fn backtrace(vm: &mut Vm) -> String {
+pub fn backtrace<C: HostClock, J: JIT>(vm: &mut Vm<C, J>) -> String {
     backtrace_with_limit(vm, 64)
 }
 
-pub fn backtrace_with_limit(vm: &mut Vm, max_frames: usize) -> String {
+pub fn backtrace_with_limit<C: HostClock, J: JIT>(vm: &mut Vm<C, J>, max_frames: usize) -> String {
     use std::fmt::Write;
 
     let mut buf = String::new();
@@ -144,7 +151,7 @@ pub fn backtrace_with_limit(vm: &mut Vm, max_frames: usize) -> String {
     buf
 }
 
-pub fn callstack_from_debug_info(vm: &mut Vm) -> Option<Vec<u64>> {
+pub fn callstack_from_debug_info<C: HostClock, J: JIT>(vm: &mut Vm<C, J>) -> Option<Vec<u64>> {
     let debug_info = vm.env.debug_info()?;
     // @todo: use proper dwarf based unwinding.
 
@@ -216,7 +223,7 @@ pub fn callstack_from_debug_info(vm: &mut Vm) -> Option<Vec<u64>> {
     Some(callstack)
 }
 
-pub fn callstack_from_frame_pointer(vm: &mut Vm) -> Option<Vec<u64>> {
+pub fn callstack_from_frame_pointer<C: HostClock, J: JIT>(vm: &mut Vm<C, J>) -> Option<Vec<u64>> {
     let reg_sp = vm.cpu.arch.reg_sp;
     let reg_pc = vm.cpu.arch.reg_pc;
     let reg_bp = match vm.cpu.arch.triple.architecture {
@@ -261,7 +268,7 @@ pub fn callstack_from_frame_pointer(vm: &mut Vm) -> Option<Vec<u64>> {
     Some(callstack)
 }
 
-fn get_link_register(vm: &Vm) -> Option<pcode::VarNode> {
+fn get_link_register<C: HostClock, J: JIT>(vm: &Vm<C, J>) -> Option<pcode::VarNode> {
     match vm.cpu.arch.triple.architecture {
         target_lexicon::Architecture::Arm(_) => vm.cpu.arch.sleigh.get_varnode("lr"),
         // @todo: add other architectures.
@@ -269,7 +276,7 @@ fn get_link_register(vm: &Vm) -> Option<pcode::VarNode> {
     }
 }
 
-pub fn print_regs(vm: &Vm, regs: &[pcode::VarNode]) -> String {
+pub fn print_regs<C: HostClock, J: JIT>(vm: &Vm<C, J>, regs: &[pcode::VarNode]) -> String {
     use std::fmt::Write;
 
     // Determine the maximum width of the register name.
@@ -366,8 +373,8 @@ pub fn get_debug_regs(cpu: &crate::Cpu) -> Vec<pcode::VarNode> {
     names.iter().map(|name| cpu.arch.sleigh.get_varnode(name).unwrap()).collect()
 }
 
-pub fn log_write(
-    vm: &mut Vm,
+pub fn log_write<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
     label: impl Into<std::borrow::Cow<'static, str>>,
     addr: u64,
     size: u8,
@@ -387,8 +394,8 @@ pub fn log_write(
     );
 }
 
-pub fn log_regs(
-    vm: &mut Vm,
+pub fn log_regs<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
     label: impl Into<std::borrow::Cow<'static, str>>,
     pc: u64,
     reglist: &[impl AsRef<str>],

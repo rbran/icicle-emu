@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use cranelift::{codegen::Context as CodeContext, prelude::*};
 
-use crate::CompilationTarget;
+use crate::cranelift_backend::CompilationTarget;
 
 pub(crate) fn debug_il(code_ctx: &CodeContext, target: &CompilationTarget) -> String {
     let mut out = String::new();

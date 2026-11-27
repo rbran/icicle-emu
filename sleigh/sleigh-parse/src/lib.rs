@@ -11,7 +11,7 @@ mod tests;
 
 pub use crate::{
     error::*,
-    input::{FileLoader, Input},
+    input::{FileLoader, FileReader, Input, InputReader},
     parser::Parser,
 };
 

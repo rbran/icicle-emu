@@ -1,8 +1,9 @@
 use std::any::Any;
 
 use icicle_cpu::{BlockGroup, BlockTable, Cpu};
+use icicle_jit::JIT;
 
-use crate::Vm;
+use crate::{Vm, time::HostClock};
 
 pub type InjectorRef = usize;
 
@@ -47,8 +48,8 @@ impl CodeInjector for BlockHookInjector {
     }
 }
 
-pub fn register_instruction_hook_injector(
-    vm: &mut Vm,
+pub fn register_instruction_hook_injector<C: HostClock, J: JIT>(
+    vm: &mut Vm<C, J>,
     addrs: Vec<u64>,
     hook: pcode::HookId,
 ) -> usize {

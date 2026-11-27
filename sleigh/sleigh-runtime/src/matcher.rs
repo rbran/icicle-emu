@@ -19,6 +19,7 @@ pub type Matcher = SequentialMatcher;
 ///
 /// Note: The matcher checks constructor constraints in the order they are defined, therefore if
 /// there are multiple matching constructors the most specific one should be ordered first.
+#[derive(Clone)]
 pub struct SequentialMatcher {
     /// The set of constructor constraints that can be matched at the current position.
     pub cases: Vec<MatchCase>,

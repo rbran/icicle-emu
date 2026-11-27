@@ -2,11 +2,12 @@ use std::{collections::HashMap, path::Path};
 
 use sleigh_parse::{Parser, ast};
 use sleigh_runtime::{
-    AttachmentIndex, Constructor, ConstructorDebugInfo, DecodeAction, DisplaySegment, NamedRegister,
-    RegisterAlias, RegisterAttachment, SleighData, StrIndex,
+    AttachmentIndex, Constructor, ConstructorDebugInfo, DecodeAction, DisplaySegment,
+    NamedRegister, RegisterAlias, RegisterAttachment, SleighData, StrIndex,
 };
 
 pub use sleigh_parse::resolve_dependencies;
+pub use sleigh_parse::{FileLoader, FileReader, Input, InputReader};
 
 use crate::symbols::SymbolTable;
 
@@ -155,8 +156,7 @@ pub fn build_inner(mut parser: Parser, verbose: bool) -> Result<SleighData, Stri
                     name,
                 });
             }
-        }
-        else {
+        } else {
             // Note: `reg.size` can be larger than 128 bits which is larger than the emulator
             // supports we handle this by creating new registers for each 128-bit slice (see below)
             // and fix up the IDs when extracting subslices (see: NamedRegister::get_var).

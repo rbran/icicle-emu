@@ -125,6 +125,7 @@ impl Default for CallCov {
 }
 
 /// Architecture specific CPU state.
+#[derive(Clone)]
 pub struct Arch {
     /// Target triple for the current architecture.
     pub triple: target_lexicon::Triple,

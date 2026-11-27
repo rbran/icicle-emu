@@ -3,10 +3,14 @@ name = "icicle-vm"
 version = "0.2.0"
 edition = "2021"
 
+[features]
+default = ["cranelift"]
+cranelift = ["icicle-jit/cranelift"]
+
 [dependencies]
 icicle-cpu = { path = "../icicle-cpu" }
 icicle-linux = { path = "../icicle-linux" }
-icicle-jit = { path = "../icicle-jit" }
+icicle-jit = { path = "../icicle-jit", default-features = false }
 anyhow = { workspace = true }
 pcode = { workspace = true }
 sleigh-runtime = { workspace = true }

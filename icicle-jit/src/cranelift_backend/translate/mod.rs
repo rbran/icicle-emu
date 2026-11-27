@@ -14,13 +14,19 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module};
 
 use icicle_cpu::{
-    Arch, Cpu, Exception, ExceptionCode, InternalError, Regs,
-    cpu::{Fuel, JitContext},
+    Arch, Cpu, ExceptionCode, InternalError,
+    cpu::JitContext,
     lifter::{Block as IcicleBlock, BlockExit, Target},
 };
 use memoffset::offset_of;
 
-use crate::{CompilationTarget, MemHandler, translate::ops::Ctx};
+use crate::{
+    cranelift_backend::{CompilationTarget, MemHandler, translate::ops::Ctx},
+    custom_backend::{
+        CPU_BLOCK_ID_OFFSET, CPU_BLOCK_OFFSET, CPU_EXCEPTION_CODE_OFFSET,
+        CPU_EXCEPTION_VALUE_OFFSET, CPU_FUEL_REMAINING_OFFSET, var_offset,
+    },
+};
 
 impl MemHandler<FuncRef> {
     fn import(module: &mut JITModule, current: &mut Function, funcs: &MemHandler<FuncId>) -> Self {
@@ -81,7 +87,7 @@ impl Symbols {
     fn import(
         module: &mut JITModule,
         current: &mut Function,
-        funcs: &crate::RuntimeFunctions,
+        funcs: &crate::cranelift_backend::RuntimeFunctions,
     ) -> Self {
         Self {
             mmu: MemHandler::import(module, current, &funcs.mmu),
@@ -146,19 +152,6 @@ impl_iconst! { u8, u16, u32, u64, i8, i16, i32, i64 }
 struct VmPtr(pub Value);
 
 impl VmPtr {
-    fn exception_code_offset() -> i32 {
-        (offset_of!(Cpu, exception) + offset_of!(Exception, code)).try_into().unwrap()
-    }
-
-    fn exception_value_offset() -> i32 {
-        (offset_of!(Cpu, exception) + offset_of!(Exception, value)).try_into().unwrap()
-    }
-
-    /// Returns the offset of the given varnode relative to the start of the `Cpu` struct.
-    fn var_offset(var: pcode::VarNode) -> i32 {
-        (offset_of!(Cpu, regs) + Regs::var_offset(var) as usize).try_into().unwrap()
-    }
-
     /// Returns the offset of the `jit_ctx` field within the `Cpu` struct.
     fn jit_ctx_offset() -> i32 {
         offset_of!(Cpu, jit_ctx).try_into().unwrap()
@@ -183,13 +176,13 @@ impl VmPtr {
         var: pcode::VarNode,
         ty: types::Type,
     ) -> Value {
-        let offset = VmPtr::var_offset(var);
+        let offset = var_offset(var);
         let flags = VmPtr::var_memflags(var);
         builder.ins().load(ty, flags, self.0, offset)
     }
 
     fn store_var(&self, builder: &mut FunctionBuilder, var: pcode::VarNode, value: Value) {
-        let offset = VmPtr::var_offset(var);
+        let offset = var_offset(var);
         let flags = VmPtr::var_memflags(var);
         builder.ins().store(flags, value, self.0, offset);
     }
@@ -225,11 +218,11 @@ macro_rules! gen_load_store {
     };
 }
 
-gen_load_store!(load_exception_code, store_exception_code, VmPtr::exception_code_offset(), u32);
-gen_load_store!(_load_exception_value, store_exception_value, VmPtr::exception_value_offset(), u64);
-gen_load_store!(_load_block_offset, store_block_offset, offset_of!(Cpu, block_offset), u64);
-gen_load_store!(_load_block_id, store_block_id, offset_of!(Cpu, block_id), u64);
-gen_load_store!(load_fuel, store_fuel, offset_of!(Cpu, fuel) + offset_of!(Fuel, remaining), u64);
+gen_load_store!(load_exception_code, store_exception_code, CPU_EXCEPTION_CODE_OFFSET, u32);
+gen_load_store!(_load_exception_value, store_exception_value, CPU_EXCEPTION_VALUE_OFFSET, u64);
+gen_load_store!(_load_block_offset, store_block_offset, CPU_BLOCK_OFFSET, u64);
+gen_load_store!(_load_block_id, store_block_id, CPU_BLOCK_ID_OFFSET, u64);
+gen_load_store!(load_fuel, store_fuel, CPU_FUEL_REMAINING_OFFSET, u64);
 
 #[derive(Copy, Clone, Debug)]
 struct WriteState {
@@ -344,7 +337,7 @@ pub(crate) fn translate<'a>(
     module: &'a mut JITModule,
     mut builder: FunctionBuilder<'a>,
     ctx: &'a mut TranslatorCtx,
-    functions: &crate::RuntimeFunctions,
+    functions: &crate::cranelift_backend::RuntimeFunctions,
     target: &CompilationTarget,
 ) {
     let symbols = Symbols::import(module, builder.func, functions);
